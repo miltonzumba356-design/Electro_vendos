@@ -6,6 +6,7 @@ import { vendasService } from '@/services/vendas'
 import { produtosService } from '@/services/produtos'
 import { clientesService } from '@/services/clientes'
 import { dividasService } from '@/services/dividas'
+import { relatoriosService } from '@/services/relatorios'
 import { useAuth } from '@/contexts/AuthContext'
 import type {
   VendaResponse,
@@ -15,6 +16,7 @@ import type {
   VendaCreate,
   DividaCheckResponse,
   DividaResponse,
+  ExtratoCliente,
   MoedaPagamento,
 } from '@/types'
 import { MOEDAS_PAGAMENTO } from '@/types'
@@ -1137,6 +1139,10 @@ function DividasCreditoTab({ t }: { t: TFunction }) {
     divida: DividaResponse; valor: number; moeda: MoedaPagamento; telefone: string | null
     excedente: number; formaPagamento: string | null; numeroRecibo: string | number | null
   } | null>(null)
+  // Extrato do cliente já com o pagamento acabado de registar — junta à
+  // mensagem de WhatsApp as facturas ainda em dívida e os respetivos recibos.
+  // undefined = a carregar; null = falhou (o recibo segue sem o extrato).
+  const [extratoPagamento, setExtratoPagamento] = useState<ExtratoCliente | null | undefined>(undefined)
 
   const filtered = dividas
     .filter((d) => (d.cliente_nome ?? '').toLowerCase().includes(search.toLowerCase()))
@@ -1174,6 +1180,10 @@ function DividasCreditoTab({ t }: { t: TFunction }) {
     setPagarDivida(null)
     const telefone = clientes.find((c) => c.id === updated.cliente_id)?.telefone ?? null
     setPagamentoConcluido({ divida: updated, valor: valorPago, moeda, telefone, excedente, formaPagamento, numeroRecibo })
+    setExtratoPagamento(undefined)
+    relatoriosService.extratoCliente(updated.cliente_id)
+      .then(setExtratoPagamento)
+      .catch(() => setExtratoPagamento(null))
   }
 
   return (
@@ -1391,6 +1401,12 @@ function DividasCreditoTab({ t }: { t: TFunction }) {
                   <span className="text-muted-foreground">{t('sales.debtPaymentDoneBalance')}</span>
                   <span className="font-semibold text-destructive">{formatKz(pagamentoConcluido.divida.saldo)}</span>
                 </div>
+                {extratoPagamento && (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">{t('reports.totalOwed')}</span>
+                    <span className="font-semibold text-destructive">{formatKz(extratoPagamento.total_devido)}</span>
+                  </div>
+                )}
                 {pagamentoConcluido.formaPagamento && (
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">{t('sales.fieldPaymentMethod')}</span>
@@ -1414,11 +1430,12 @@ function DividasCreditoTab({ t }: { t: TFunction }) {
                   onClick={() => partilharPagamentoDividaWhatsapp(
                     pagamentoConcluido.divida, pagamentoConcluido.valor, pagamentoConcluido.moeda,
                     pagamentoConcluido.telefone, pagamentoConcluido.excedente, pagamentoConcluido.formaPagamento,
-                    pagamentoConcluido.numeroRecibo
+                    pagamentoConcluido.numeroRecibo, extratoPagamento
                   )}
+                  disabled={extratoPagamento === undefined}
                 >
                   <MessageCircle className="size-4" />
-                  {t('sales.shareWhatsapp')}
+                  {extratoPagamento === undefined ? t('reports.loading') : t('sales.shareWhatsapp')}
                 </Button>
               </div>
               <Button variant="ghost" className="w-full gap-2" onClick={() => setPagamentoConcluido(null)}>

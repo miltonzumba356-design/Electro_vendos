@@ -3,8 +3,9 @@ import { useParams, useNavigate } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { dividasService } from '@/services/dividas'
 import { clientesService } from '@/services/clientes'
+import { relatoriosService } from '@/services/relatorios'
 import { useAuth } from '@/contexts/AuthContext'
-import type { DividaResponse, PagamentoDividaResponse } from '@/types'
+import type { DividaResponse, ExtratoCliente, PagamentoDividaResponse } from '@/types'
 import { Button } from '@/app/components/ui/button'
 import { Badge } from '@/app/components/ui/badge'
 import {
@@ -29,6 +30,7 @@ import { Skeleton } from '@/app/components/ui/skeleton'
 import { Separator } from '@/app/components/ui/separator'
 import { exportTablePdf, getTablePdfBlob, type PdfColumn } from '@/lib/pdf'
 import { partilharArquivoOuTexto } from '@/lib/share'
+import { montarExtratoDividasTexto } from '@/lib/recibo'
 import { ArrowLeft, FileDown, MessageCircle, Printer, XCircle } from 'lucide-react'
 import { format } from 'date-fns'
 import { toast } from 'sonner'
@@ -138,6 +140,12 @@ export default function DividaClienteDetalhePage() {
   async function handlePartilhar() {
     if (!divida) return
     setSharing(true)
+    // Extrato atual do cliente — junta à mensagem as restantes facturas em
+    // dívida e os seus recibos. Pedido em paralelo com a geração do PDF; se
+    // falhar, partilha só o histórico desta factura.
+    const extratoPromise: Promise<ExtratoCliente | null> = relatoriosService
+      .extratoCliente(divida.cliente_id)
+      .catch(() => null)
     try {
       const blob = await getTablePdfBlob({
         title: t('installments.paymentHistoryTitle'),
@@ -148,6 +156,7 @@ export default function DividaClienteDetalhePage() {
         qrUrl: `${window.location.origin}/dividas/${divida.id}`,
       })
       const file = new File([blob], `divida-${divida.id.slice(0, 8)}.pdf`, { type: 'application/pdf' })
+      const extrato = await extratoPromise
       const mensagem = [
         `*ELECTRO VENDOS* — ${t('installments.paymentHistoryTitle')}`,
         (divida.numero_formatado || divida.numero) ? `${t('invoices.colNumber')}: ${divida.numero_formatado ?? divida.numero}` : null,
@@ -161,6 +170,7 @@ export default function DividaClienteDetalhePage() {
         `${t('common.total')}: ${formatKz(divida.valor_total)}`,
         `${t('common.paid')}: ${formatKz(divida.valor_pago)}`,
         `${t('common.balance')}: ${formatKz(divida.saldo)}`,
+        ...(extrato ? ['', ...montarExtratoDividasTexto(extrato, divida.id)] : []),
       ].filter((l): l is string => l !== null).join('\n')
       const resultado = await partilharArquivoOuTexto(file, mensagem, telefone)
       if (resultado === 'descarregado') {

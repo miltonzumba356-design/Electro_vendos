@@ -1,4 +1,4 @@
-import type { VendaResponse, MovimentoResponse, DividaFornecedorResponse, DividaResponse } from '@/types'
+import type { VendaResponse, MovimentoResponse, DividaFornecedorResponse, DividaResponse, ExtratoCliente } from '@/types'
 import { exportHtmlToPdf } from '@/lib/pdf'
 import { GOLDENMARK_LOGO_DATA_URL } from '@/assets/goldenmarkLogo'
 
@@ -551,6 +551,46 @@ export function partilharVendaWhatsapp(venda: VendaResponse, telefone?: string |
   window.open(url, '_blank')
 }
 
+// Códigos dos documentos no mesmo formato que a API usa em numero_formatado
+// (ex.: "FT0001", "RC0001"). O extrato do cliente só devolve o nº sequencial.
+function codigoDocumento(prefixo: 'FT' | 'RC', numero?: number | null): string | null {
+  return numero != null ? `${prefixo}${String(numero).padStart(4, '0')}` : null
+}
+
+function fmtDia(iso: string): string {
+  const d = new Date(iso)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`
+}
+
+// Bloco de texto com a situação do cliente, a anexar às mensagens de WhatsApp:
+// cada factura com saldo em aberto (nº, data, total, pago, saldo) e, por baixo,
+// todos os recibos já emitidos para ela; termina com o total em dívida.
+// `dividaDestaqueId` mantém na lista a factura a que o pagamento atual se
+// refere mesmo que tenha ficado quitada, para o cliente ver que foi liquidada.
+export function montarExtratoDividasTexto(extrato: ExtratoCliente, dividaDestaqueId?: string | null): string[] {
+  const facturas = extrato.dividas
+    .filter((d) => d.saldo > 0 || d.divida_id === dividaDestaqueId)
+    .sort((a, b) => new Date(a.data_compra).getTime() - new Date(b.data_compra).getTime())
+
+  const linhas: string[] = ['*FACTURAS EM DÍVIDA*']
+  if (facturas.length === 0) {
+    linhas.push('Nenhuma factura em aberto.')
+  }
+  for (const d of facturas) {
+    const codigo = codigoDocumento('FT', d.numero) ?? 'Factura'
+    const quitada = d.saldo <= 0 ? ' ✅ LIQUIDADA' : ''
+    linhas.push(`• ${codigo} — ${fmtDia(d.data_compra)}${d.produto_nome ? ` — ${d.produto_nome}` : ''}${quitada}`)
+    linhas.push(`   Total ${fmtKz(d.valor_total)} | Pago ${fmtKz(d.valor_pago)} | Saldo ${fmtKz(d.saldo)}`)
+    const recibos = [...d.pagamentos]
+      .sort((a, b) => new Date(a.data_pagamento).getTime() - new Date(b.data_pagamento).getTime())
+      .map((p) => `${codigoDocumento('RC', p.numero) ?? 'Recibo'} (${fmtKz(p.valor)}${p.moeda && p.moeda !== 'KZ' ? ` ${p.moeda}` : ''})`)
+    linhas.push(`   Recibos: ${recibos.length > 0 ? recibos.join(', ') : 'nenhum'}`)
+  }
+  linhas.push('', `*TOTAL EM DÍVIDA: ${fmtKz(extrato.total_devido)}*`)
+  return linhas
+}
+
 // Recibo de pagamento de uma dívida de crédito — mostra o valor pago agora
 // contra o total já liquidado e o saldo que ainda falta (a dívida em si é
 // `divida.valor_total`, já devolvida atualizada pela API após o pagamento).
@@ -567,25 +607,28 @@ export function partilharPagamentoDividaWhatsapp(
   telefone?: string | null,
   saldoCreditoGerado = 0,
   formaPagamento?: string | null,
-  numeroRecibo?: string | number | null
+  numeroRecibo?: string | number | null,
+  extrato?: ExtratoCliente | null
 ) {
   const quitada = divida.saldo <= 0
   const gerouCredito = saldoCreditoGerado > 0
+  const codigoFactura = divida.numero_formatado ?? codigoDocumento('FT', divida.numero)
   const linhas = [
     `*ELECTRO VENDOS* — Recibo de Pagamento`,
     numeroRecibo != null ? `Nº Recibo: ${numeroRecibo}` : null,
     `Cliente: ${divida.cliente_nome ?? '—'}`,
-    (divida.numero_formatado || divida.numero) ? `Nº Factura: ${divida.numero_formatado ?? divida.numero}` : null,
     `Data: ${fmtData(new Date().toISOString())}`,
     formaPagamento ? `Forma de pagamento: ${formaPagamento}` : null,
     '',
-    `Pagamento efetuado: ${fmtKz(valorPago)}${moeda !== 'KZ' ? ` (${moeda})` : ''}`,
-    '',
-    `Total da dívida: ${fmtKz(divida.valor_total)}`,
+    `*PAGAMENTO EFETUADO*`,
+    codigoFactura ? `Factura: ${codigoFactura}${divida.produto_nome ? ` — ${divida.produto_nome}` : ''}` : null,
+    `Valor pago: ${fmtKz(valorPago)}${moeda !== 'KZ' ? ` (${moeda})` : ''}`,
+    `Total da factura: ${fmtKz(divida.valor_total)}`,
     `Total já pago: ${fmtKz(divida.valor_pago)}`,
-    `Saldo em aberto: ${fmtKz(divida.saldo)}`,
+    `Saldo da factura: ${fmtKz(divida.saldo)}`,
     gerouCredito ? `Saldo de crédito gerado: ${fmtKz(saldoCreditoGerado)}` : null,
     '',
+    ...(extrato ? [...montarExtratoDividasTexto(extrato, divida.id), ''] : []),
     gerouCredito
       ? `Dívida quitada! O excesso de ${fmtKz(saldoCreditoGerado)} ficou como crédito para a sua próxima compra.`
       : quitada ? 'Dívida totalmente quitada. Obrigado!' : 'Obrigado pela sua preferência!',
