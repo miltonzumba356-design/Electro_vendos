@@ -613,6 +613,25 @@ export function partilharPagamentoDividaWhatsapp(
   const quitada = divida.saldo <= 0
   const gerouCredito = saldoCreditoGerado > 0
   const codigoFactura = divida.numero_formatado ?? codigoDocumento('FT', divida.numero)
+  // `quitada` refere-se só a ESTA factura. "Dívida totalmente quitada" só pode
+  // ser dito quando o cliente não deve mais nada no total (extrato.total_devido);
+  // se ainda há outras facturas em aberto, diz-se apenas que esta foi liquidada.
+  // Sem extrato não sabemos o total, por isso fala-se só da factura.
+  const totalEmDivida = extrato ? extrato.total_devido : null
+  const aindaDeve = totalEmDivida != null && totalEmDivida > 0
+  const semDividas = totalEmDivida != null && totalEmDivida <= 0
+  const refFactura = codigoFactura ? `Factura ${codigoFactura}` : 'Factura'
+  const restante = aindaDeve ? ` Ainda tem ${fmtKz(totalEmDivida)} em dívida.` : ''
+  let mensagemFinal: string
+  if (gerouCredito) {
+    mensagemFinal = `${semDividas ? 'Dívida totalmente quitada!' : `${refFactura} liquidada!`} O excesso de ${fmtKz(saldoCreditoGerado)} ficou como crédito para a sua próxima compra.${restante}`
+  } else if (quitada && semDividas) {
+    mensagemFinal = 'Dívida totalmente quitada. Obrigado!'
+  } else if (quitada) {
+    mensagemFinal = `${refFactura} liquidada.${restante} Obrigado!`
+  } else {
+    mensagemFinal = 'Obrigado pela sua preferência!'
+  }
   const linhas = [
     `*ELECTRO VENDOS* — Recibo de Pagamento`,
     numeroRecibo != null ? `Nº Recibo: ${numeroRecibo}` : null,
@@ -629,9 +648,7 @@ export function partilharPagamentoDividaWhatsapp(
     gerouCredito ? `Saldo de crédito gerado: ${fmtKz(saldoCreditoGerado)}` : null,
     '',
     ...(extrato ? [...montarExtratoDividasTexto(extrato, divida.id), ''] : []),
-    gerouCredito
-      ? `Dívida quitada! O excesso de ${fmtKz(saldoCreditoGerado)} ficou como crédito para a sua próxima compra.`
-      : quitada ? 'Dívida totalmente quitada. Obrigado!' : 'Obrigado pela sua preferência!',
+    mensagemFinal,
   ]
   const mensagem = linhas.filter((l): l is string => l !== null).join('\n')
 
